@@ -62,6 +62,7 @@ Piper aliases are unaffected by any of this.
 | Alias | Points to | Use |
 |---|---|---|
 | `bosshardt-narrator` | Matilda (`el-matilda`) | Bosshardt product narration videos (demo director) |
+| `watch-narrator` | Eric (`el-eric`) | Watch (Zero Mission) product demo videos, called via the `dave` client with `sensitivity: "public"` |
 
 ### ElevenLabs premade
 
