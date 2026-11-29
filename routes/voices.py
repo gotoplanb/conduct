@@ -27,7 +27,7 @@ from db.session import get_session
 from models.client import ClientApp
 from models.voice import VoiceAlias
 from tts.elevenlabs_engine import is_valid_voice_id
-from tts.voices import ELEVENLABS, ENGINES, PIPER, visible_voices
+from tts.voices import ELEVENLABS, ENGINES, PIPER, visible_voices, voice_usable
 
 router = APIRouter(prefix="/voices", tags=["voices"])
 admin_router = APIRouter(
@@ -87,19 +87,12 @@ async def list_voices(
                 name=r.name,
                 engine=r.engine,
                 scope="client" if r.client_id is not None else "shared",
-                installed=_usable(r, principal, voices_dir),
+                installed=voice_usable(r, principal, voices_dir),
             )
             for r in rows
         ]
     )
 
-
-def _usable(alias: VoiceAlias, principal: ClientApp | None, voices_dir: Path) -> bool:
-    if alias.engine == PIPER:
-        return (voices_dir / f"{alias.voice_file}.onnx").is_file()
-    if alias.engine == ELEVENLABS:
-        return principal is None or principal.elevenlabs_api_key_encrypted is not None
-    return False
 
 
 @admin_router.get("")

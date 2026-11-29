@@ -114,6 +114,17 @@ All 21 are registered globally as `el-<name>`.
 6. **Budget.** At $0.08 per 1K characters, a 10K-character chapter is about $0.80. Job
    cost lands on `jobs.cost_usd` and the client's usage rollup.
 
+## From the MCP connector
+
+The `create_job` tool takes TTS too, using the same voice names and gate as `/tts`:
+
+```
+create_job(task_type="tts", prompt="<text>", voice="watch-narrator", sensitivity="public")
+```
+
+`list_voices` shows the names this client can use (`usable`, plus the
+casting notes). Poll `get_job`; when it's complete, `response` is the `/output/…mp3` URL.
+
 ## Adding a voice
 
 ```bash

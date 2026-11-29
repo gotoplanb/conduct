@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import contextvars
 from decimal import Decimal
+from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 from uuid import UUID
@@ -37,6 +38,8 @@ from prompt_loader import PromptNotFoundError
 from providers.registry import ProviderRegistry
 from providers.resident import is_resident
 from routing.engine import RoutingDecision, SensitivityViolation, decide
+from tts.submit import TTSSubmitError, create_tts_job
+from tts.voices import visible_voices, voice_usable
 from worker.executor import execute_job, is_judge_job
 from worker.queue import DEFAULT_JOB_TIMEOUT_S, get_queue
 from worker.runner import run_job
@@ -196,13 +199,49 @@ async def list_task_types() -> list[dict[str, Any]]:
                 .order_by(RoutingRule.task_type)
             )
         ).all()
-    return [
+    types = [
         {
             "task_type": r.task_type,
             "preferred_model": r.preferred_model,
             "sensitivity": r.sensitivity,
         }
         for r in rules
+    ]
+    # TTS has no routing rule (the voice, not a model, picks the engine), so
+    # it's listed explicitly — otherwise connector clients can't discover it.
+    types.append(
+        {
+            "task_type": "tts",
+            "preferred_model": None,
+            "sensitivity": Sensitivity.INTERNAL.value,
+            "note": "text-to-speech; pass `voice` (see list_voices)",
+        }
+    )
+    return types
+
+
+@mcp.tool()
+async def list_voices() -> list[dict[str, Any]]:
+    """List the voice names usable with create_job(task_type="tts", voice=...).
+    `usable` is false when a submit would be refused for a missing backing
+    (no local Piper file, or no ElevenLabs key on this client). `notes`
+    describes the voice and what it's cast for. ElevenLabs voices send text
+    off-box — pass sensitivity="public" for those unless this client allows
+    cloud for internal work."""
+    client_app_id = _client_app_id()
+    voices_dir = Path(get_settings().tts_voices_dir)
+    async with SessionLocal() as session:
+        client = await session.get(ClientApp, client_app_id)
+        rows = await visible_voices(session, client_app_id)
+    return [
+        {
+            "name": r.name,
+            "engine": r.engine,
+            "scope": "client" if r.client_id is not None else "shared",
+            "usable": voice_usable(r, client, voices_dir),
+            "notes": r.notes or None,
+        }
+        for r in rows
     ]
 
 
@@ -286,6 +325,57 @@ async def list_shadows(job_id: str) -> dict[str, Any]:
         }
 
 
+def _parse_sensitivity(value: str | None) -> Sensitivity | None:
+    try:
+        return Sensitivity(value) if value else None
+    except ValueError as e:
+        raise ValueError(f"invalid sensitivity {value!r}") from e
+
+
+async def _create_tts_job(
+    *,
+    client_app_id: UUID,
+    text: str,
+    voice: str | None,
+    inputs: dict[str, Any],
+    sensitivity: Sensitivity | None,
+) -> dict[str, Any]:
+    """TTS path — the same validation, voice resolution and egress gate as
+    POST /tts (tts/submit.py), so voice names and ElevenLabs work here too.
+    `voice` may come as the tool argument or inside `inputs`; sensitivity
+    defaults to internal, as on /tts."""
+    async with SessionLocal() as session:
+        client = await session.get(ClientApp, client_app_id)
+        try:
+            job, resolved = await create_tts_job(
+                session,
+                client=client,
+                text=text,
+                voice=voice or inputs.get("voice"),
+                sensitivity=sensitivity or Sensitivity.INTERNAL,
+            )
+        except TTSSubmitError as e:
+            raise ValueError(str(e)) from e
+        job_id = str(job.id)
+
+    get_queue().enqueue(
+        run_job,
+        job_id,
+        job_id=job_id,
+        job_timeout=DEFAULT_JOB_TIMEOUT_S,
+        meta=rq_trace_meta(),
+    )
+    return {
+        "job_id": job_id,
+        "status": JobStatus.PENDING.value,
+        "voice": resolved.voice,
+        "voice_alias": resolved.alias_name,
+        "engine": resolved.engine,
+        "expected_output_url": f"/output/{job_id}.mp3",
+        "note": "queued — call get_job(job_id); when complete, response is the MP3 URL",
+    }
+
+
 @mcp.tool()
 async def create_job(
     task_type: str,
@@ -294,6 +384,7 @@ async def create_job(
     sensitivity: str | None = None,
     force_shadows: bool = False,
     inputs: dict[str, Any] | None = None,
+    voice: str | None = None,
 ) -> dict[str, Any]:
     """Create a job. Fast tasks (cloud or resident local models) run inline
     and the result is returned directly; heavier ones return status=pending —
@@ -318,14 +409,29 @@ async def create_job(
       `{"source_video_job_id": "<vid>", "source_audio_job_id": "<music>"}`.
       The legacy `source_<kind>_url` form still works but is deprecated.
 
+    **TTS** (`task_type="tts"`): `prompt` is the text to speak and `voice` is a
+    registered voice name (see the voice cast, e.g. `"watch-narrator"`) or a
+    literal Piper voice; `inputs={"voice": ...}` is accepted too. Omitted, it
+    uses the server's default Piper voice. Cloud voices (ElevenLabs) send the
+    text off-box: pass `sensitivity="public"` unless this client is allowed
+    cloud for internal work, since the TTS default is internal. Returns
+    status=pending; when complete, get_job's `response` is the `/output/…mp3`
+    URL.
+
     `get_job` echoes the stored `inputs` back so you can confirm what arrived."""
     client_app_id = _client_app_id()
     settings = get_settings()
     inputs = inputs or {}
-    try:
-        requested = Sensitivity(sensitivity) if sensitivity else None
-    except ValueError as e:
-        raise ValueError(f"invalid sensitivity {sensitivity!r}") from e
+    requested = _parse_sensitivity(sensitivity)
+
+    if task_type == "tts":
+        return await _create_tts_job(
+            client_app_id=client_app_id,
+            text=prompt,
+            voice=voice,
+            inputs=inputs,
+            sensitivity=requested,
+        )
 
     async with SessionLocal() as session:
         client = await session.get(ClientApp, client_app_id)

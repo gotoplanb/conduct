@@ -191,3 +191,14 @@ def malformed_elevenlabs_ids(aliases: list[VoiceAlias]) -> list[tuple[str, str]]
         for a in aliases
         if a.engine == ELEVENLABS and not is_valid_voice_id(a.voice_file)
     ]
+
+
+def voice_usable(alias: VoiceAlias, principal: ClientApp | None, voices_dir: Path) -> bool:
+    """Whether a submit naming this alias would synthesize rather than be
+    refused for a missing backing: piper needs its file on disk, elevenlabs
+    needs the caller's key (admin, principal None, always counts as able)."""
+    if alias.engine == PIPER:
+        return (voices_dir / f"{alias.voice_file}.onnx").is_file()
+    if alias.engine == ELEVENLABS:
+        return principal is None or principal.elevenlabs_api_key_encrypted is not None
+    return False

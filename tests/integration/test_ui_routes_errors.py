@@ -107,16 +107,19 @@ async def test_ui_jobs_status_and_q_filters(admin_client, db_session, seeded_cli
 async def test_ui_jobs_relative_age_hours_and_days(
     admin_client, db_session, seeded_client
 ) -> None:
+    # Search by a unique marker: the shared dev DB holds real jobs, and once
+    # enough of them are newer than 3 days the seeded row falls off page one.
     now = datetime.now(UTC)
+    marker = f"age-{uuid4().hex[:8]}"
     await _seed_job(
         db_session, client_id=seeded_client[0].id,
-        prompt="hours old", created_at=now - timedelta(hours=2),
+        prompt=f"hours old {marker}", created_at=now - timedelta(hours=2),
     )
     await _seed_job(
         db_session, client_id=seeded_client[0].id,
-        prompt="days old", created_at=now - timedelta(days=3),
+        prompt=f"days old {marker}", created_at=now - timedelta(days=3),
     )
-    r = await admin_client.get("/ui/jobs")
+    r = await admin_client.get("/ui/jobs", params={"q": marker})
     assert r.status_code == 200
     assert "2h ago" in r.text
     assert "3d ago" in r.text

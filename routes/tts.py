@@ -24,11 +24,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from config.settings import get_settings
 from db.session import get_session
 from models.client import ClientApp
-from models.job import Job
 from models.types import JobStatus, Sensitivity
 from observability.tracing import rq_trace_meta
 from rate_limit import rate_limited_client
-from tts.voices import UnknownVoice, cloud_tts_block_reason, resolve_voice_full
+from tts.submit import TTSSubmitError, create_tts_job
 from worker.queue import DEFAULT_JOB_TIMEOUT_S, get_queue
 from worker.runner import run_job
 
@@ -119,49 +118,16 @@ async def submit_tts(
     client: Annotated[ClientApp, Depends(rate_limited_client)],
     session: Annotated[AsyncSession, Depends(get_session)],
 ) -> JSONResponse:
-    settings = get_settings()
-    if len(body.text) > settings.tts_max_chars:
-        raise HTTPException(
-            status.HTTP_413_CONTENT_TOO_LARGE,
-            f"text exceeds TTS_MAX_CHARS={settings.tts_max_chars}; "
-            "split into smaller chunks (caller is responsible for stitching)",
-        )
-    # Resolve logical voice names (#51) — a registered alias wins, a literal
-    # installed voice file still passes through, anything else 400s at submit
-    # with the known names so a typo can't silently synthesize the default.
     try:
-        resolved = await resolve_voice_full(
+        job, resolved = await create_tts_job(
             session,
-            requested=body.voice,
-            client_id=client.id,
-            default_voice=settings.tts_default_voice,
-            voices_dir=Path(settings.tts_voices_dir),
+            client=client,
+            text=body.text,
+            voice=body.voice,
+            sensitivity=body.sensitivity,
         )
-    except UnknownVoice as e:
-        raise HTTPException(
-            status.HTTP_400_BAD_REQUEST,
-            f"unknown voice {e.requested!r}; known voices: {', '.join(e.known)}",
-        ) from e
-    if reason := cloud_tts_block_reason(resolved.engine, body.sensitivity, client):
-        raise HTTPException(status.HTTP_400_BAD_REQUEST, reason)
-
-    metadata: dict = {"tts_engine": resolved.engine}
-    if resolved.alias_name:
-        metadata["voice_alias"] = resolved.alias_name
-    job = Job(
-        client_app_id=client.id,
-        task_type="tts",
-        sensitivity=body.sensitivity.value,
-        priority=5,
-        prompt=body.text,
-        system_prompt="",
-        model_requested=resolved.voice,
-        status=JobStatus.PENDING.value,
-        job_metadata=metadata,
-    )
-    session.add(job)
-    await session.commit()
-    await session.refresh(job)
+    except TTSSubmitError as e:
+        raise HTTPException(e.status_code, str(e)) from e
 
     try:
         get_queue().enqueue(
