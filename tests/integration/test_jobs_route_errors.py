@@ -165,25 +165,41 @@ async def test_fanout_cloud_target_internal_without_optin_400(
 # --- sync execution errors -------------------------------------------------
 
 
-async def test_sync_provider_not_registered_503(
-    client, db_session, seeded_client, task_type
+@pytest.mark.parametrize(
+    ("provider", "column", "model"),
+    [
+        ("anthropic", "anthropic_api_key_encrypted", "claude-haiku-4-5"),
+        ("bedrock", "bedrock_creds_encrypted", "anthropic.claude-sonnet-4-5"),
+    ],
+)
+async def test_sync_uses_per_client_provider_without_host_key(
+    client, db_session, cloud_client, task_type, stub_registry,
+    monkeypatch: pytest.MonkeyPatch, provider, column, model,
 ) -> None:
-    """A Bedrock model is routable (the client has creds) but the API process
-    has no Bedrock provider registered — the sync path must 503, not crash."""
-    capp, key = seeded_client
-    capp.bedrock_creds_encrypted = "opaque-blob"  # only truthiness is consulted here
+    """The API process has no host-wide provider, only the client's own key.
+    The sync gate must see the per-client provider (as routing and execution
+    do) instead of 503ing. Regression: Watch's sync Claude calls 503'd."""
+    from tests.conftest import _StubProvider
+
+    stub_registry._providers.pop(provider, None)
+    per_client = _StubProvider(provider)
+    monkeypatch.setattr(
+        type(stub_registry), "get_for_client",
+        lambda self, capp, name: per_client if name == provider else self.get(name),
+    )
+    capp, key = cloud_client
+    setattr(capp, column, "opaque-ciphertext")  # only truthiness gates routing
     await db_session.commit()
     await _seed_rule(db_session, task_type=task_type, preferred="llama3.2:3b")
     r = await client.post(
         "/jobs",
-        json={
-            "task_type": task_type, "prompt": "hi", "system_prompt": "sys",
-            "model": "anthropic.claude-sonnet-4-5",
-        },
+        json={"task_type": task_type, "prompt": "hi", "system_prompt": "sys", "model": model},
         headers={"Authorization": f"Bearer {key}"},
     )
-    assert r.status_code == 503
-    assert "bedrock" in r.json()["detail"]
+    assert r.status_code in (200, 201), r.text
+    body = r.json()
+    assert body["status"] == "complete", body
+    assert body["model_used"] == model
 
 
 async def test_sync_provider_error_translates_to_502(

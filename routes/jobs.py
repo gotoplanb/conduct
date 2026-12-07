@@ -384,7 +384,9 @@ async def submit_job(
     decision = _resolve_decision(body, client, rule, providers)
     _validate_fanout(body, decision, client)
 
-    if not providers.has(decision.provider) and not _should_enqueue(body, decision):
+    if not providers.has_for_client(client, decision.provider) and not _should_enqueue(
+        body, decision
+    ):
         # Sync path needs the provider in-process; async path defers the check
         # to the worker (which builds its own registry).
         raise HTTPException(
