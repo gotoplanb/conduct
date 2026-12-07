@@ -14,6 +14,16 @@ anthropic:
   claude-haiku-5-5:
     input_per_1m_usd: 0.10
     output_per_1m_usd: 0.50
+  # Verified against the same page on 2026-12-07.
+  claude-sonnet-5-5:
+    input_per_1m_usd: 2.00
+    output_per_1m_usd: 10.00
+  claude-opus-5-5:
+    input_per_1m_usd: 4.00
+    output_per_1m_usd: 20.00
+  claude-fable-5-2:
+    input_per_1m_usd: 8.00
+    output_per_1m_usd: 40.00
   claude-haiku-4-5:
     input_per_1m_usd: 1.00
     output_per_1m_usd: 5.00
